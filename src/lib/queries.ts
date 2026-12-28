@@ -5,10 +5,8 @@ import {
   desc,
   eq,
   gt,
-  ilike,
   inArray,
   isNotNull,
-  or,
   sql,
 } from "drizzle-orm";
 import { unstable_cache } from "next/cache";
@@ -34,6 +32,7 @@ export const primaryImageSql = sql<string | null>`(
   LIMIT 1
 )`;
 import type { ProductCardItem, ProductListResult, SortKey } from "@/lib/types";
+import { productSearchWhere, searchRank } from "@/lib/product-search";
 
 /* -------------------------------------------------------------------------- */
 /*  Categories                                                                 */
@@ -193,6 +192,12 @@ function orderByFor(sort: SortKey | undefined) {
   }
 }
 
+/** With a search term and no explicit sort, best matches come first. */
+function searchOrder(opts: ListOpts) {
+  const byRelevance = !opts.sort || opts.sort === "relevance";
+  return opts.q && byRelevance ? searchRank(opts.q) : [];
+}
+
 export async function listProducts(opts: ListOpts): Promise<ProductListResult> {
   const page = Math.max(1, opts.page ?? 1);
   const pageSize = opts.pageSize ?? 24;
@@ -208,14 +213,8 @@ export async function listProducts(opts: ListOpts): Promise<ProductListResult> {
     }
 
     if (opts.q) {
-      const term = `%${opts.q}%`;
-      baseConds.push(
-        or(
-          ilike(products.name, term),
-          ilike(products.partNumber, term),
-          ilike(brands.name, term),
-        )!,
-      );
+      const match = productSearchWhere(opts.q, { withBrand: true });
+      if (match) baseConds.push(match);
     }
 
     if (opts.vehicleId) {
@@ -254,7 +253,7 @@ export async function listProducts(opts: ListOpts): Promise<ProductListResult> {
       .leftJoin(brands, eq(products.brandId, brands.id))
       .leftJoin(inventory, eq(inventory.productId, products.id))
       .where(where)
-      .orderBy(orderByFor(opts.sort))
+      .orderBy(...searchOrder(opts), orderByFor(opts.sort))
       .limit(pageSize)
       .offset((page - 1) * pageSize);
 

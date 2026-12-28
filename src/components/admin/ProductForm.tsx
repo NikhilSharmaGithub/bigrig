@@ -173,28 +173,25 @@ export function ProductForm({
       </Section>
 
       {/* Specifications */}
-      <Section title="Specifications" subtitle="Product attributes — one row per spec (e.g. Bearing diameter → 2.06 in.).">
+      <Section title="Specifications" subtitle="Paste the whole table at once: one spec per line as Attribute: Value (or copy rows straight from a spreadsheet or web table).">
         <PairsEditor
           name="specs"
           defaultRows={v.specs ?? []}
           labelA="Attribute"
           labelB="Value"
-          placeholderA="Bearing diameter"
-          placeholderB="2.06 in."
-          addLabel="Add specification"
+          example={"Bearing diameter: 2.06 in.\nType: Sleeve Type\nAir Spring Brand: Automann"}
         />
       </Section>
 
       {/* Cross references */}
-      <Section title="Cross References" subtitle="Matching part numbers from other brands. Brand is optional; separate several part numbers with commas.">
+      <Section title="Cross References" subtitle="Paste every cross number at once: one per line as Brand: Part number(s). Several part numbers can be separated by commas. The brand is optional.">
         <PairsEditor
           name="crossRefs"
           defaultRows={v.crossRefs ?? []}
           labelA="Brand"
           labelB="Part number(s)"
-          placeholderA="Automann"
-          placeholderB="7521225R"
-          addLabel="Add cross reference"
+          allowNoName
+          example={"Chevrolet/GM: 8872520\nFirestone: W02-358-7002, W023587002\nKinedyne: 7002\nLink: 1102-0020, 11020020"}
         />
       </Section>
 

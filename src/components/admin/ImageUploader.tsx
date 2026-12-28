@@ -1,6 +1,7 @@
 "use client";
 
 import { useId, useState } from "react";
+import { uploadImage } from "@/lib/client-image";
 
 /**
  * Uploads image files to /api/upload and collects their URLs (you can also
@@ -28,21 +29,13 @@ export function ImageUploader({
   async function uploadFiles(files: FileList | File[]) {
     setError(null);
     setBusy(true);
+    const failures: string[] = [];
     for (const file of Array.from(files)) {
-      const fd = new FormData();
-      fd.append("file", file);
-      try {
-        const res = await fetch("/api/upload", { method: "POST", body: fd });
-        const data = await res.json();
-        if (!res.ok) {
-          setError(data.error ?? "Upload failed.");
-          continue;
-        }
-        setUrls((prev) => [...prev, data.url]);
-      } catch {
-        setError("Upload failed. Please try again.");
-      }
+      const out = await uploadImage(file);
+      if ("url" in out) setUrls((prev) => [...prev, out.url]);
+      else failures.push(out.error);
     }
+    if (failures.length) setError(failures[0]);
     setBusy(false);
   }
 
@@ -76,7 +69,7 @@ export function ImageUploader({
         <span className="mt-1 font-medium text-steel-700">
           {busy ? "Uploading…" : "Drag & drop or click to upload"}
         </span>
-        <span className="text-xs">JPG, PNG, WEBP, GIF · up to 5 MB</span>
+        <span className="text-xs">JPG, PNG, WEBP, GIF · large photos are shrunk automatically</span>
         <input
           id={inputId}
           type="file"

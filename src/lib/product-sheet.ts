@@ -3,8 +3,9 @@ import { randomUUID } from "node:crypto";
 import ExcelJS from "exceljs";
 import { and, eq, inArray, isNull, sql } from "drizzle-orm";
 import { db } from "@/db";
-import { brands, categories, inventory, productImages, products } from "@/db/schema";
+import { brands, categories, inventory, productCrossReferences, productImages, productSpecs, products } from "@/db/schema";
 import { slugify } from "@/lib/vendor";
+import { parsePairsText, type PairRow } from "@/lib/pairs-text";
 
 /**
  * Bulk add / update of products from a spreadsheet. The browser reads the file
@@ -36,6 +37,8 @@ type Key =
   | "description"
   | "highlights"
   | "keywords"
+  | "specs"
+  | "crossRefs"
   | "images";
 
 type Column = { key: Key; header: string; aliases: string[]; help: string; width: number };
@@ -52,7 +55,9 @@ export const SHEET_COLUMNS: Column[] = [
   { key: "status", header: "Status", aliases: ["active", "visible", "visibility"], help: "Active (shown in the store) or Hidden. New products default to Active.", width: 10 },
   { key: "description", header: "Description", aliases: ["longdescription", "details", "body"], help: "Product description. [clear] empties it.", width: 50 },
   { key: "highlights", header: "Highlights", aliases: ["bullets", "features", "bulletpoints"], help: "Bullet points: one per line inside the cell, or separated by |", width: 40 },
-  { key: "keywords", header: "Keywords", aliases: ["tags", "searchterms", "crossreference", "interchange"], help: "Comma-separated search words, e.g. cross-reference part numbers.", width: 30 },
+  { key: "keywords", header: "Keywords", aliases: ["tags", "searchterms"], help: "Comma-separated extra search words.", width: 30 },
+  { key: "specs", header: "Specifications", aliases: ["specs", "specification", "attributes"], help: "Spec table: Attribute: Value, one per line inside the cell or separated by |, e.g. Bearing diameter: 2.06 in. | Type: Sleeve. Replaces the product's current specs; [clear] removes them all.", width: 44 },
+  { key: "crossRefs", header: "Cross References", aliases: ["crossreference", "crossreferences", "crossrefs", "xref", "interchange", "crossnumbers"], help: "Matching numbers from other brands: Brand: Part number(s), one per line inside the cell or separated by |, e.g. Firestone: W02-358-7002, W023587002 | Link: 1102-0020. A brand is optional. Replaces the current cross references; [clear] removes them all.", width: 44 },
   { key: "images", header: "Image URLs", aliases: ["images", "image", "imageurl", "photos", "photo", "picture"], help: `Up to ${MAX_IMAGES} image links (https://…), separated by spaces, commas or |. Replaces the product's current images; [clear] removes them all.`, width: 50 },
   { key: "id", header: "ID", aliases: ["productid", "uuid"], help: "Leave blank for new products. Filled in when you export — keep it to update that exact product.", width: 38 },
 ];
@@ -141,6 +146,8 @@ type PlannedRow = {
   fields: ProductFields;
   qty?: number;
   images?: string[];
+  specs?: PairRow[];
+  crossRefs?: PairRow[];
   label: string;
   changes: string[];
 };
@@ -238,7 +245,7 @@ async function categoryResolver() {
   };
 }
 
-const CLEARABLE = new Set<Key>(["listPrice", "category", "brand", "description", "highlights", "keywords", "images"]);
+const CLEARABLE = new Set<Key>(["listPrice", "category", "brand", "description", "highlights", "keywords", "specs", "crossRefs", "images"]);
 const CLEAR = Symbol("clear");
 
 export type PlanOptions = {
@@ -489,6 +496,31 @@ export async function planProductSheet(rows: RawRow[], options: PlanOptions = {}
       }
     }
 
+    let specs: PairRow[] | undefined;
+    const specText = val("specs");
+    if (specText === CLEAR) {
+      specs = [];
+      changes.push("specs removed");
+    } else if (specText) {
+      const { rows: parsedRows, skipped } = parsePairsText(specText, { allowNoName: false });
+      if (skipped.length) err("specs", `Could not read "${skipped[0].slice(0, 60)}". Write specifications as Attribute: Value.`);
+      else {
+        specs = parsedRows;
+        changes.push(`${parsedRows.length} spec${parsedRows.length === 1 ? "" : "s"}`);
+      }
+    }
+
+    let crossRefs: PairRow[] | undefined;
+    const xrefText = val("crossRefs");
+    if (xrefText === CLEAR) {
+      crossRefs = [];
+      changes.push("cross references removed");
+    } else if (xrefText) {
+      const { rows: parsedRows } = parsePairsText(xrefText, { allowNoName: true });
+      crossRefs = parsedRows;
+      changes.push(`${parsedRows.length} cross reference${parsedRows.length === 1 ? "" : "s"}`);
+    }
+
     if (rowErrors.length) {
       errors.push(...rowErrors);
       continue;
@@ -504,6 +536,8 @@ export async function planProductSheet(rows: RawRow[], options: PlanOptions = {}
       fields,
       qty,
       images,
+      specs,
+      crossRefs,
       label: `${fields.partNumber ?? byId.get(productId)?.partNumber ?? part} · ${fields.name ?? byId.get(productId)?.name ?? ""}`,
       changes,
     });
@@ -626,6 +660,20 @@ export async function applyProductSheet(plan: SheetPlan): Promise<{ created: num
       const values = part.flatMap((r) => r.images!.map((url, position) => ({ productId: r.productId, url, position })));
       if (values.length) await tx.insert(productImages).values(values);
     }
+
+    // Specs and cross references replace the product's current rows when the cell is filled in.
+    const withSpecs = plan.rows.filter((r) => r.specs !== undefined);
+    for (const part of chunks(withSpecs, 500)) {
+      await tx.delete(productSpecs).where(inArray(productSpecs.productId, part.map((r) => r.productId)));
+      const values = part.flatMap((r) => r.specs!.map((p, position) => ({ productId: r.productId, name: p.a, value: p.b, position })));
+      for (const v of chunks(values, 1000)) await tx.insert(productSpecs).values(v);
+    }
+    const withXrefs = plan.rows.filter((r) => r.crossRefs !== undefined);
+    for (const part of chunks(withXrefs, 500)) {
+      await tx.delete(productCrossReferences).where(inArray(productCrossReferences.productId, part.map((r) => r.productId)));
+      const values = part.flatMap((r) => r.crossRefs!.map((p, position) => ({ productId: r.productId, brand: p.a || null, partNumbers: p.b, position })));
+      for (const v of chunks(values, 1000)) await tx.insert(productCrossReferences).values(v);
+    }
   });
 
   return { created: creates.length, updated: updates.length };
@@ -649,7 +697,9 @@ const EXAMPLES: SheetRow[] = [
     status: "Active",
     description: "Sealed 4in round LED stop/tail/turn lamp with grommet mount.",
     highlights: "Sealed against water and road salt\nGrommet mount, PL-3 plug",
-    keywords: "53252, stop tail turn, led lamp",
+    keywords: "stop tail turn, led lamp",
+    specs: "Diameter: 4 in. | Lens color: Red | Voltage: 12V",
+    crossRefs: "Truck-Lite: 44050R | Peterson: V426R, 426R",
     images: "https://example.com/images/gr-53252.jpg",
   },
   {
@@ -693,6 +743,8 @@ async function exportRows(vendorId?: string): Promise<SheetRow[]> {
       description: products.description,
       highlights: products.highlights,
       keywords: products.keywords,
+      specs: sql<string | null>`(SELECT string_agg(sp."name" || ': ' || sp."value", ' | ' ORDER BY sp."position") FROM "product_specs" sp WHERE sp."product_id" = "products"."id")`,
+      crossRefs: sql<string | null>`(SELECT string_agg(CASE WHEN cr."brand" IS NULL OR cr."brand" = '' THEN cr."part_numbers" ELSE cr."brand" || ': ' || cr."part_numbers" END, ' | ' ORDER BY cr."position") FROM "product_cross_references" cr WHERE cr."product_id" = "products"."id")`,
       images: sql<string | null>`(SELECT string_agg(i."url", ' ' ORDER BY i."position") FROM "product_images" i WHERE i."product_id" = "products"."id")`,
     })
     .from(products)
@@ -714,6 +766,8 @@ async function exportRows(vendorId?: string): Promise<SheetRow[]> {
     description: r.description ?? "",
     highlights: r.highlights ?? "",
     keywords: r.keywords ?? "",
+    specs: r.specs ?? "",
+    crossRefs: r.crossRefs ?? "",
     images: r.images ?? "",
   }));
 }
