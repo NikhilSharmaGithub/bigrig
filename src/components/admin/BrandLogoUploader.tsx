@@ -1,6 +1,7 @@
 "use client";
 
 import { useId, useState } from "react";
+import { uploadImage } from "@/lib/client-image";
 
 /**
  * Upload (or clear) one brand logo. Calls /api/upload, then reports the URL:
@@ -30,16 +31,9 @@ export function BrandLogoUploader({
   async function upload(file: File) {
     setError(null);
     setBusy(true);
-    try {
-      const fd = new FormData();
-      fd.append("file", file);
-      const res = await fetch("/api/upload", { method: "POST", body: fd });
-      const data = await res.json();
-      if (!res.ok) setError(data.error ?? "Upload failed.");
-      else await set(data.url);
-    } catch {
-      setError("Upload failed. Please try again.");
-    }
+    const out = await uploadImage(file);
+    if ("url" in out) await set(out.url);
+    else setError(out.error);
     setBusy(false);
   }
 

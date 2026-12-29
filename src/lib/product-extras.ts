@@ -18,7 +18,7 @@ export function parsePairs(raw: string, opts: { requireA: boolean }): Pair[] {
   }
   if (!Array.isArray(data)) return [];
   const out: Pair[] = [];
-  for (const row of data.slice(0, 100)) {
+  for (const row of data.slice(0, 200)) {
     const a = String((row as Pair)?.a ?? "").trim().slice(0, 200);
     const b = String((row as Pair)?.b ?? "").trim().slice(0, 1000);
     if (!b) continue;

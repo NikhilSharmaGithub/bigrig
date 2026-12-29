@@ -1,15 +1,19 @@
 "use client";
 
-import { useState } from "react";
+import { useMemo, useState } from "react";
+import {
+  formatPairsText,
+  parsePairsText,
+  type PairRow,
+} from "@/lib/pairs-text";
 
-export type PairRow = { a: string; b: string };
-
-const inputClass =
-  "w-full rounded-md border border-border bg-white px-3 py-2 text-sm text-steel-900 placeholder:text-steel-400 focus:outline-none focus:ring-2 focus:ring-brand focus:border-brand";
+export type { PairRow };
 
 /**
- * Editable two-column table (e.g. spec name → value). Submits its rows as a
- * JSON string in a hidden input named `name`.
+ * One text box for a whole table (specifications or cross references).
+ * Paste everything at once, one entry per line (or separated by "|"), and it
+ * is read into rows. Submits the rows as JSON in a hidden input named `name`,
+ * so the server actions are unchanged.
  */
 export function PairsEditor({
   name,
@@ -18,7 +22,8 @@ export function PairsEditor({
   labelB,
   placeholderA,
   placeholderB,
-  addLabel,
+  allowNoName = false,
+  example,
 }: {
   name: string;
   defaultRows: PairRow[];
@@ -26,58 +31,48 @@ export function PairsEditor({
   labelB: string;
   placeholderA?: string;
   placeholderB?: string;
-  addLabel: string;
+  /** Lines without a "name:" part are kept as value-only rows (cross references). */
+  allowNoName?: boolean;
+  /** Placeholder shown in the empty box (multi-line). */
+  example?: string;
+  /** @deprecated kept so older call sites still compile. */
+  addLabel?: string;
 }) {
-  const [rows, setRows] = useState<PairRow[]>(defaultRows);
+  const [text, setText] = useState(() => formatPairsText(defaultRows));
+  const parsed = useMemo(
+    () => parsePairsText(text, { allowNoName }),
+    [text, allowNoName],
+  );
 
-  const update = (i: number, key: "a" | "b", value: string) =>
-    setRows((r) => r.map((row, idx) => (idx === i ? { ...row, [key]: value } : row)));
+  const fallbackExample =
+    example ??
+    `${placeholderA ?? labelA}: ${placeholderB ?? labelB}\n${placeholderA ?? labelA}: ${placeholderB ?? labelB}`;
 
   return (
     <div>
-      <input type="hidden" name={name} value={JSON.stringify(rows)} />
-      {rows.length > 0 && (
-        <div className="grid grid-cols-[1fr_1.4fr_auto] gap-2 text-xs font-semibold uppercase tracking-wide text-steel-500">
-          <span>{labelA}</span>
-          <span>{labelB}</span>
-          <span className="w-9" />
-        </div>
-      )}
-      <div className="mt-1 space-y-2">
-        {rows.map((row, i) => (
-          <div key={i} className="grid grid-cols-[1fr_1.4fr_auto] gap-2">
-            <input
-              value={row.a}
-              onChange={(e) => update(i, "a", e.target.value)}
-              placeholder={placeholderA}
-              aria-label={labelA}
-              className={inputClass}
-            />
-            <input
-              value={row.b}
-              onChange={(e) => update(i, "b", e.target.value)}
-              placeholder={placeholderB}
-              aria-label={labelB}
-              className={inputClass}
-            />
-            <button
-              type="button"
-              onClick={() => setRows((r) => r.filter((_, idx) => idx !== i))}
-              aria-label="Remove row"
-              className="w-9 rounded-md border border-border text-steel-500 hover:border-danger hover:text-danger"
-            >
-              ×
-            </button>
-          </div>
-        ))}
-      </div>
-      <button
-        type="button"
-        onClick={() => setRows((r) => [...r, { a: "", b: "" }])}
-        className="mt-3 rounded-md border border-border px-3 py-1.5 text-sm font-semibold text-steel-700 hover:border-brand hover:text-brand"
-      >
-        + {addLabel}
-      </button>
+      <input type="hidden" name={name} value={JSON.stringify(parsed.rows)} />
+      <textarea
+        value={text}
+        onChange={(e) => setText(e.target.value)}
+        rows={Math.min(14, Math.max(5, text.split("\n").length + 1))}
+        spellCheck={false}
+        aria-label={`${labelA} and ${labelB}, one per line`}
+        placeholder={fallbackExample}
+        className="w-full rounded-md border border-border bg-white px-3 py-2 font-mono text-sm text-steel-900 placeholder:text-steel-400 focus:border-brand focus:outline-none focus:ring-2 focus:ring-brand"
+      />
+      <p className="mt-1 text-xs text-steel-500">
+        {parsed.rows.length} {parsed.rows.length === 1 ? "row" : "rows"} ready
+        to save
+        {parsed.skipped.length > 0 && (
+          <span className="text-danger">
+            {" "}
+            · {parsed.skipped.length} line
+            {parsed.skipped.length === 1 ? "" : "s"} not understood (need
+            &ldquo;{labelA}: {labelB}&rdquo;): {parsed.skipped[0].slice(0, 60)}
+            {parsed.skipped.length > 1 ? "…" : ""}
+          </span>
+        )}
+      </p>
     </div>
   );
 }
